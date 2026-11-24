@@ -1,0 +1,83 @@
+{
+  "name": "session-watcher",
+  "version": "1.0.0",
+  "description": "Watch existing OpenCode sessions and push continuous turn-completion and turn-failure updates to a watching session via OpenChamber sessionEvents and sessionControl.",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chen-ye/openchamber-session-watcher.git"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "bunx openchamber-guest-bundle --node service/main.ts service/main.js && bunx openchamber-guest-bundle --node plugin/src/index.ts plugin/index.js",
+    "check": "bunx openchamber-guest-check",
+    "typecheck": "bun check --no-script",
+    "lint": "bunx oxlint",
+    "fmt": "bun fmt --no-script src service/main.ts plugin/src test",
+    "test": "bun test",
+    "verify": "bun run typecheck && bun run lint && bun run build && bun run check && bun test"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.7.1"
+    },
+    "id": "session-watcher",
+    "name": "Session Watcher",
+    "icon": "icon.svg",
+    "contributes": {
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true,
+        "provides": [
+          "opencode"
+        ]
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "turn-failed",
+          "session-archived",
+          "session-deleted"
+        ],
+        "content": true
+      },
+      "sessionControl": {
+        "content": true
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 3000
+        },
+        "title": "Session Watcher"
+      },
+      "opencodePlugin": "plugin",
+      "tools": [
+        {
+          "match": "session_watch",
+          "name": "Session Watcher",
+          "icon": "eye",
+          "title": "Watch · {input.action}",
+          "subtitle": "{input.targetSessionId}",
+          "output": "json"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "@openchamber/sdk": "2.8.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "@types/node": "^26.6.6",
+    "oxlint": "^1.93.0",
+    "oxlint-tsgolint": "^7.0.2007",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}

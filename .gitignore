@@ -1,0 +1,61 @@
+# dependencies (bun install)
+node_modules
+
+# output
+out
+dist
+*.tgz
+
+# code coverage
+coverage
+*.lcov
+
+# logs
+logs
+*.log
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# dotenv environment variable files
+.env
+.env.development.local
+.env.test.local
+.env.production.local
+.env.local
+.env*
+!.env.example
+
+# keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*id_rsa*
+*id_ed25519*
+.npmrc
+.pypirc
+.netrc
+
+# local databases
+*.sqlite
+*.sqlite3
+*.db
+*.duckdb
+*.mdb
+*.dump
+
+# caches
+.eslintcache
+.cache
+*.tsbuildinfo
+
+# IntelliJ based IDEs
+.idea
+
+# AI agent & editor directories
+.opencode/
+.omo/
+.claude/
+.cursor/
+
+# Finder (MacOS) folder config
+.DS_Store

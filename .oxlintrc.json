@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "options": {
+    "typeAware": true
+  },
+  "ignorePatterns": [
+    "node_modules/**",
+    "service/main.js",
+    "plugin/index.js"
+  ],
+  "rules": {
+    "no-unused-vars": "error",
+    "no-empty": "error"
+  }
+}
