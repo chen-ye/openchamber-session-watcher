@@ -46,7 +46,7 @@ export default {
       tools.add({
         name: "session_watch",
         description:
-          "Watch an existing OpenCode session and push continuous turn-completion and turn-failure updates to this session via OpenChamber sessionControl. Automatically cleans up when either session is archived or deleted.",
+          "Watch an existing OpenCode session and push continuous turn-completion and turn-failure updates to this session via OpenChamber sessionControl. Use for unowned sessions (user-created, peer, or detached) or when monitoring multi-turn/async sessions via session.send or session.fork (where returnResult: true without ownWork: true only notifies once on the first, possibly intermediate, idle). Do NOT use on sessions created with ownWork: true or subagent children—those already push completions back continuously until archived. Automatically cleans up when either session is archived or deleted.",
         options: { codemode: false },
         input: {
           type: "object",

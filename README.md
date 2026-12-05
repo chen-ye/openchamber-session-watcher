@@ -1,6 +1,6 @@
 # Session Watcher extension for OpenChamber
 
-Watches existing user-owned OpenCode sessions and pushes continuous turn-completion and turn-failure updates to a watching session via OpenChamber `contributes.sessionEvents` (`turn-finished`, `turn-failed`, `session-archived`, `session-deleted`, `content: true`) and `contributes.sessionControl` (`sessions.send`).
+Watches external/unowned OpenCode sessions (such as user-created, peer lead, or detached sessions) and pushes continuous turn-completion and turn-failure updates to a watching session via OpenChamber `contributes.sessionEvents` (`turn-finished`, `turn-failed`, `session-archived`, `session-deleted`, `content: true`) and `contributes.sessionControl` (`sessions.send`).
 
 ## Setup
 
@@ -26,7 +26,9 @@ bun run verify
 
 ### `session_watch` OpenCode tool
 
-Agents in any OpenCode session can manage watches directly using `session_watch` (the calling session's `sessionID` is inferred automatically from tool execution context):
+Agents in any OpenCode session can manage watches directly using `session_watch` (the calling session's `sessionID` is inferred automatically from tool execution context).
+
+> **When to use `session_watch`:** Use `session_watch` for external/unowned sessions (user-created sessions, peer lead sessions, or detached sessions across workspaces), or when monitoring multi-turn/async sessions via `session.send` or `session.fork` where `returnResult: true` (without `ownWork: true`) only notifies once on the first—possibly intermediate—idle. Do **not** call `session_watch` on sessions created with `ownWork: true` or `subagent` children, which already push turn completions back automatically until archived.
 
 - **Start watching a session** (returns `targetStatus`: `"busy" | "waiting" | "idle"` and a `note` indicating whether the target is actively running or already idle):
   ```json
