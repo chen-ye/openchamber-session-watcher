@@ -74,6 +74,7 @@ export interface RunningSessionWatcherService {
     readonly callingSessionId: string;
     readonly targetSessionId: string;
     readonly label?: string;
+    readonly onlyUnreported?: boolean;
   }) => Promise<{ status: number; body: Record<string, unknown> }>;
   readonly stopWatch: (input: {
     readonly callingSessionId: string;
@@ -633,6 +634,8 @@ export async function createSessionWatcherService(
       const verdict = await evaluateTurnEvent(sessionId, event.type);
       const completedIdleId = verdict.inspection?.completedIdleId ?? null;
       const newestRecordId = verdict.inspection?.newestTurnRecordId ?? null;
+      const reportedViaOpenChamber =
+        verdict.inspection?.reportedViaOpenChamber === true;
 
       if (!verdict.allow) {
         if (completedIdleId) {
@@ -669,6 +672,23 @@ export async function createSessionWatcherService(
             if (completedIdleId) {
               advanceCursorIfNoDeferred(watch.id, completedIdleId);
             }
+            continue;
+          }
+          if (
+            watch.onlyUnreported &&
+            event.type === "turn-finished" &&
+            reportedViaOpenChamber
+          ) {
+            if (completedIdleId) {
+              advanceCursorIfNoDeferred(watch.id, completedIdleId);
+            }
+            pushActivity({
+              kind: "skipped",
+              targetSessionId: sessionId,
+              callingSessionId: watch.callingSessionId,
+              eventType: event.type,
+              summary: `Skipped ${event.type} on ${sessionId} (already reported via openchamber_report)`,
+            });
             continue;
           }
           const prompt = formatWatchUpdatePrompt({ watch, event, content });
@@ -708,6 +728,7 @@ export async function createSessionWatcherService(
     readonly callingSessionId: string;
     readonly targetSessionId: string;
     readonly label?: string;
+    readonly onlyUnreported?: boolean;
   }): Promise<{ status: number; body: Record<string, unknown> }> => {
     const callingSessionId = normalizeSessionId(input.callingSessionId);
     const targetSessionId = normalizeSessionId(input.targetSessionId);
@@ -839,6 +860,9 @@ export async function createSessionWatcherService(
       callingSessionId,
       targetSessionId,
       ...(label !== undefined ? { label } : {}),
+      ...(input.onlyUnreported !== undefined
+        ? { onlyUnreported: input.onlyUnreported }
+        : {}),
       ...(targetTitle !== undefined ? { targetTitle } : {}),
       ...(callingTitle !== undefined ? { callingTitle } : {}),
       ...(directory !== undefined ? { directory } : {}),
@@ -857,7 +881,7 @@ export async function createSessionWatcherService(
       kind: "started",
       targetSessionId,
       callingSessionId,
-      summary: `${created ? "Started" : "Updated"} watch (${targetSessionId} → ${callingSessionId}, target ${targetStatus})`,
+      summary: `${created ? "Started" : "Updated"} watch (${targetSessionId} → ${callingSessionId}, target ${targetStatus}${watch.onlyUnreported ? ", onlyUnreported" : ""})`,
     });
 
     return {
@@ -1095,6 +1119,21 @@ export async function createSessionWatcherService(
 
           const eventType: WatchEventType =
             turn.outcome === "failed" ? "turn-failed" : "turn-finished";
+          if (
+            freshWatch.onlyUnreported &&
+            eventType === "turn-finished" &&
+            turn.reportedViaOpenChamber
+          ) {
+            advanceCursorIfNoDeferred(freshWatch.id, turn.idleId);
+            pushActivity({
+              kind: "skipped",
+              targetSessionId,
+              callingSessionId: freshWatch.callingSessionId,
+              eventType,
+              summary: `Skipped ${eventType} on ${targetSessionId} (already reported via openchamber_report)`,
+            });
+            continue;
+          }
           const event: GuestSessionEventRequest["event"] = {
             id: `catchup-${turn.idleId}`,
             type: eventType,
@@ -1275,6 +1314,16 @@ export async function createSessionWatcherService(
             const payload = rawBody
               ? (JSON.parse(rawBody) as Record<string, unknown>)
               : {};
+            if (
+              payload.onlyUnreported !== undefined &&
+              typeof payload.onlyUnreported !== "boolean"
+            ) {
+              sendJson(res, 400, {
+                ok: false,
+                error: "onlyUnreported must be a boolean when provided.",
+              });
+              return;
+            }
             const out = await runSerialized(() =>
               startWatchInternal({
                 callingSessionId:
@@ -1287,6 +1336,9 @@ export async function createSessionWatcherService(
                     : "",
                 ...(typeof payload.label === "string"
                   ? { label: payload.label }
+                  : {}),
+                ...(typeof payload.onlyUnreported === "boolean"
+                  ? { onlyUnreported: payload.onlyUnreported }
                   : {}),
               }),
             );

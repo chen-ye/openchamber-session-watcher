@@ -89,6 +89,8 @@ function parsePersistedWatch(raw: unknown): SessionWatch | null {
       ? raw.deliveryCount
       : 0;
   const label = normalizeLabel(raw.label);
+  const onlyUnreported =
+    typeof raw.onlyUnreported === "boolean" ? raw.onlyUnreported : undefined;
   const targetTitle =
     typeof raw.targetTitle === "string"
       ? raw.targetTitle
@@ -141,6 +143,7 @@ function parsePersistedWatch(raw: unknown): SessionWatch | null {
     callingSessionId,
     targetSessionId,
     ...(label !== undefined ? { label } : {}),
+    ...(onlyUnreported !== undefined ? { onlyUnreported } : {}),
     ...(targetTitle !== undefined ? { targetTitle } : {}),
     ...(callingTitle !== undefined ? { callingTitle } : {}),
     ...(directory !== undefined ? { directory } : {}),
@@ -248,6 +251,7 @@ export class WatchStore {
     readonly callingSessionId: string;
     readonly targetSessionId: string;
     readonly label?: string;
+    readonly onlyUnreported?: boolean;
     readonly targetTitle?: string | null;
     readonly callingTitle?: string | null;
     readonly directory?: string | null;
@@ -268,6 +272,9 @@ export class WatchStore {
       ? {
           ...existing,
           ...(input.label !== undefined ? { label: input.label } : {}),
+          ...(input.onlyUnreported !== undefined
+            ? { onlyUnreported: input.onlyUnreported }
+            : {}),
           ...(input.targetTitle !== undefined
             ? { targetTitle: input.targetTitle }
             : {}),
@@ -294,6 +301,9 @@ export class WatchStore {
           callingSessionId: input.callingSessionId,
           targetSessionId: input.targetSessionId,
           ...(input.label !== undefined ? { label: input.label } : {}),
+          ...(input.onlyUnreported !== undefined
+            ? { onlyUnreported: input.onlyUnreported }
+            : {}),
           ...(input.targetTitle !== undefined
             ? { targetTitle: input.targetTitle }
             : {}),

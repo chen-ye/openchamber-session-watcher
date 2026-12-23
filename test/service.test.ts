@@ -1974,4 +1974,267 @@ describe("SessionWatcher integration", () => {
       h.service.store.getWatch("ses_caller::ses_target")?.afterIdleId,
     ).toBe("idle_4");
   });
+
+  it("supports onlyUnreported safety-net mode across live events, reconciliation, and tool validation", async () => {
+    const h = await createTestHarness();
+    h.opencodeSessions.set("ses_parent", {
+      id: "ses_parent",
+      title: "Parent",
+      directory: "/tmp/opencode/proj",
+      recordsNewestFirst: [],
+    });
+    h.opencodeSessions.set("ses_observer", {
+      id: "ses_observer",
+      title: "Observer",
+      directory: "/tmp/opencode/proj",
+      recordsNewestFirst: [],
+    });
+    h.opencodeSessions.set("ses_child", {
+      id: "ses_child",
+      title: "Child",
+      directory: "/tmp/opencode/proj",
+      recordsNewestFirst: [],
+    });
+
+    // Tool rejects non-boolean onlyUnreported
+    const invalidToolRes = JSON.parse(
+      (
+        await executeSessionWatchTool(
+          {
+            action: "start",
+            targetSessionId: "ses_child",
+            onlyUnreported: "yes",
+          },
+          { sessionID: "ses_parent" },
+          { env: h.env },
+        )
+      ).content,
+    ) as { ok: boolean; error?: string };
+    expect(invalidToolRes.ok).toBe(false);
+    expect(invalidToolRes.error).toContain("boolean");
+
+    // HTTP /watches/start also rejects non-boolean onlyUnreported
+    const invalidHttpRes = await fetch(
+      `http://127.0.0.1:${h.service.port}/watches/start`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${h.service.token}`,
+        },
+        body: JSON.stringify({
+          callingSessionId: "ses_parent",
+          targetSessionId: "ses_child",
+          onlyUnreported: "yes",
+        }),
+      },
+    );
+    expect(invalidHttpRes.status).toBe(400);
+
+    // Parent watches child with onlyUnreported: true; Observer uses default (omitted / false)
+    const startParent = JSON.parse(
+      (
+        await executeSessionWatchTool(
+          {
+            action: "start",
+            targetSessionId: "ses_child",
+            label: "safety net",
+            onlyUnreported: true,
+          },
+          { sessionID: "ses_parent" },
+          { env: h.env },
+        )
+      ).content,
+    ) as { ok: boolean; watch: { onlyUnreported?: boolean } };
+    expect(startParent.ok).toBe(true);
+    expect(startParent.watch.onlyUnreported).toBe(true);
+
+    await h.service.startWatch({
+      callingSessionId: "ses_observer",
+      targetSessionId: "ses_child",
+      label: "always notify",
+    });
+
+    // Turn 1: turn-finished WITH completed openchamber_report (OpenCode v2 content[] shape)
+    // -> suppressed for ses_parent (with afterIdleId advanced + skip entry), delivered to ses_observer
+    h.opencodeSessions.get("ses_child")!.recordsNewestFirst.unshift(
+      {
+        id: "idle_1",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 300 },
+      },
+      {
+        id: "asst_1_report",
+        type: "assistant",
+        finish: "tool-calls",
+        content: [
+          {
+            type: "tool",
+            id: "call_rep_1",
+            name: "openchamber_report",
+            state: { status: "completed", input: { action: "report.send" } },
+          },
+        ],
+        time: { created: 200 },
+      },
+      {
+        id: "usr_1",
+        type: "user",
+        text: "Run step 1",
+        time: { created: 100 },
+      },
+    );
+    await h.postSessionEvent(
+      makeTurnEvent({
+        id: "evt_unrep_1",
+        type: "turn-finished",
+        sessionId: "ses_child",
+        title: "Child",
+        reply: "Reported turn 1",
+      }),
+    );
+    expect(h.sentPrompts).toHaveLength(1);
+    expect(h.sentPrompts[0]?.sessionId).toBe("ses_observer");
+    expect(h.service.store.getWatch("ses_parent::ses_child")?.afterIdleId).toBe(
+      "idle_1",
+    );
+    expect(
+      h.service
+        .getRecentActivity()
+        .some(
+          (entry) =>
+            entry.kind === "skipped" &&
+            entry.callingSessionId === "ses_parent" &&
+            entry.summary.includes("already reported via openchamber_report"),
+        ),
+    ).toBe(true);
+
+    // Reconcile must not retry already-skipped idle_1 for ses_parent
+    await h.service.reconcileWithOpenCode();
+    expect(h.sentPrompts).toHaveLength(1);
+
+    // Turn 2: turn-finished WITHOUT openchamber_report (even though earlier Turn 1 reported!)
+    // -> delivered to BOTH ses_parent and ses_observer
+    h.opencodeSessions.get("ses_child")!.recordsNewestFirst.unshift(
+      {
+        id: "idle_2",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 600 },
+      },
+      {
+        id: "asst_2",
+        type: "assistant",
+        finish: "stop",
+        content: [{ type: "text", text: "Unreported turn 2" }],
+        time: { created: 500 },
+      },
+      {
+        id: "usr_2",
+        type: "user",
+        text: "Run step 2",
+        time: { created: 400 },
+      },
+    );
+    await h.postSessionEvent(
+      makeTurnEvent({
+        id: "evt_unrep_2",
+        type: "turn-finished",
+        sessionId: "ses_child",
+        title: "Child",
+        reply: "Unreported turn 2",
+      }),
+    );
+    expect(h.sentPrompts).toHaveLength(3);
+    expect(
+      h.sentPrompts
+        .slice(1)
+        .map((p) => p.sessionId)
+        .sort(),
+    ).toEqual(["ses_observer", "ses_parent"]);
+
+    // Turn 3: turn-failed WITH completed openchamber_report
+    // -> onlyUnreported: true STILL delivers turn-failed!
+    h.opencodeSessions.get("ses_child")!.recordsNewestFirst.unshift(
+      {
+        id: "idle_3",
+        type: "idle",
+        outcome: "failed",
+        time: { created: 900 },
+      },
+      {
+        id: "asst_3",
+        type: "assistant",
+        error: { type: "ProviderError", message: "Stream dropped" },
+        content: [
+          {
+            type: "tool",
+            id: "call_rep_3",
+            name: "openchamber_report",
+            state: { status: "completed" },
+          },
+        ],
+        time: { created: 800 },
+      },
+      {
+        id: "usr_3",
+        type: "user",
+        text: "Run step 3",
+        time: { created: 700 },
+      },
+    );
+    await h.postSessionEvent(
+      makeTurnEvent({
+        id: "evt_unrep_3",
+        type: "turn-failed",
+        sessionId: "ses_child",
+        title: "Child",
+        error: { type: "ProviderError", message: "Stream dropped" },
+      }),
+    );
+    expect(h.sentPrompts).toHaveLength(5);
+    expect(
+      h.sentPrompts
+        .slice(3)
+        .map((p) => p.sessionId)
+        .sort(),
+    ).toEqual(["ses_observer", "ses_parent"]);
+
+    // Turn 4 (reconcile catch-up path, no live event): reported turn-finished
+    // -> suppressed for ses_parent (afterIdleId advances to idle_4), delivered to ses_observer
+    h.opencodeSessions.get("ses_child")!.recordsNewestFirst.unshift(
+      {
+        id: "idle_4",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 1_200 },
+      },
+      {
+        id: "asst_4",
+        type: "assistant",
+        finish: "stop",
+        parts: [
+          {
+            type: "tool",
+            tool: "openchamber_report",
+            state: { status: "completed" },
+          },
+        ],
+        time: { created: 1_100 },
+      },
+      {
+        id: "usr_4",
+        type: "user",
+        text: "Run step 4",
+        time: { created: 1_000 },
+      },
+    );
+    await h.service.reconcileWithOpenCode();
+    expect(h.sentPrompts).toHaveLength(6);
+    expect(h.sentPrompts[5]?.sessionId).toBe("ses_observer");
+    expect(h.service.store.getWatch("ses_parent::ses_child")?.afterIdleId).toBe(
+      "idle_4",
+    );
+  });
 });

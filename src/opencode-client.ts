@@ -37,6 +37,7 @@ export interface LatestTurnInspection {
   readonly origin: TurnOrigin;
   readonly completedIdleId: string | null;
   readonly newestTurnRecordId: string | null;
+  readonly reportedViaOpenChamber: boolean;
 }
 
 export interface CompletedTurnBaseline {
@@ -51,6 +52,7 @@ export interface CompletedTurnSummary {
   readonly completedAt: number;
   readonly newestTurnRecordId: string | null;
   readonly origin: TurnOrigin;
+  readonly reportedViaOpenChamber: boolean;
   readonly reply: string;
   readonly replyTruncated: boolean;
   readonly errorType: string;
@@ -158,6 +160,7 @@ interface NormalizedRecord {
   readonly synthetic: boolean;
   readonly syntheticSource: string | null;
   readonly standaloneSyntheticAnswer: boolean;
+  readonly hasOpenChamberReport: boolean;
   readonly createdAt: number | null;
   readonly idleOutcome: "succeeded" | "failed" | "interrupted";
   readonly errorType: string | null;
@@ -179,6 +182,30 @@ function extractTextParts(parts: unknown): string {
     )
     .map((part) => String(part.text))
     .join("\n");
+}
+
+function hasCompletedOpenChamberReport(parts: unknown): boolean {
+  if (!Array.isArray(parts)) return false;
+  return parts.some((part) => {
+    if (!isRecord(part) || part.type !== "tool") return false;
+    // OpenCode v2 /api/session/:id/message stores tool calls in `content[]` with `name`;
+    // OpenCode v1 stores them in `parts[]` with `tool`.
+    const toolName =
+      typeof part.name === "string"
+        ? part.name
+        : typeof part.tool === "string"
+          ? part.tool
+          : null;
+    if (toolName !== "openchamber_report") return false;
+    const state = isRecord(part.state) ? part.state : null;
+    return state?.status === "completed";
+  });
+}
+
+function sliceHasOpenChamberReport(slice: TurnSlice): boolean {
+  return slice.records.some(
+    (r) => r.type === "assistant" && r.hasOpenChamberReport,
+  );
 }
 
 function normalizeMessageRecord(raw: unknown): NormalizedRecord | null {
@@ -255,14 +282,19 @@ function normalizeMessageRecord(raw: unknown): NormalizedRecord | null {
   const errorMessage =
     errorObj && typeof errorObj.message === "string" ? errorObj.message : null;
 
-  let text = "";
-  if (typeof raw.text === "string") {
-    text = raw.text;
-  } else if (Array.isArray(raw.parts)) {
-    text = extractTextParts(raw.parts);
-  } else if (Array.isArray(raw.content)) {
-    text = extractTextParts(raw.content);
-  }
+  const rawParts = Array.isArray(raw.parts)
+    ? raw.parts
+    : Array.isArray(raw.content)
+      ? raw.content
+      : null;
+  const text =
+    typeof raw.text === "string"
+      ? raw.text
+      : rawParts
+        ? extractTextParts(rawParts)
+        : "";
+  const hasOpenChamberReport =
+    rawType === "assistant" && hasCompletedOpenChamberReport(rawParts);
 
   return {
     id,
@@ -271,6 +303,7 @@ function normalizeMessageRecord(raw: unknown): NormalizedRecord | null {
     synthetic,
     syntheticSource,
     standaloneSyntheticAnswer,
+    hasOpenChamberReport,
     createdAt,
     idleOutcome,
     errorType,
@@ -481,6 +514,7 @@ function inspectTurnRecords(
           origin: "empty",
           completedIdleId: findFirstIdleId(recordsNewestFirst),
           newestTurnRecordId: null,
+          reportedViaOpenChamber: false,
         }
       : null;
   }
@@ -494,6 +528,7 @@ function inspectTurnRecords(
     origin,
     completedIdleId: latest.closingIdle?.id ?? null,
     newestTurnRecordId: latest.records[0]?.id ?? null,
+    reportedViaOpenChamber: sliceHasOpenChamberReport(latest),
   };
 }
 
@@ -639,6 +674,7 @@ function extractCompletedTurns(
       completedAt: idle.createdAt ?? Date.now(),
       newestTurnRecordId: slice.records[0]?.id ?? null,
       origin,
+      reportedViaOpenChamber: sliceHasOpenChamberReport(slice),
       ...content,
     });
   }
@@ -887,6 +923,7 @@ export function createOpenCodeReadClient(options: {
           origin: "unavailable",
           completedIdleId: findFirstIdleId(collected),
           newestTurnRecordId: null,
+          reportedViaOpenChamber: false,
         };
       }
 
@@ -917,6 +954,9 @@ export function createOpenCodeReadClient(options: {
       origin: "unavailable",
       completedIdleId: latest?.closingIdle?.id ?? findFirstIdleId(collected),
       newestTurnRecordId: latest?.records[0]?.id ?? null,
+      reportedViaOpenChamber: latest
+        ? sliceHasOpenChamberReport(latest)
+        : false,
     };
   };
 

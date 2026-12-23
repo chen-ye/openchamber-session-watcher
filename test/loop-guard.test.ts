@@ -841,4 +841,150 @@ describe("OpenCode turn-origin classifier", () => {
       },
     });
   });
+
+  it("detects completed openchamber_report calls in OpenCode v2 content[] and v1 parts[] strictly within the current turn slice", async () => {
+    const makeClient = (records: ReadonlyArray<Record<string, unknown>>) =>
+      createOpenCodeReadClient({
+        opencodeUrl: "http://127.0.0.1:4999",
+        token: "tok",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({ data: records, cursor: { next: null } }),
+            {
+              status: 200,
+            },
+          ),
+      });
+
+    // OpenCode v2 shape: content[] with name === "openchamber_report" and state.status === "completed"
+    const v2Reported = await makeClient([
+      {
+        id: "idle_2",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 300 },
+      },
+      {
+        id: "asst_2",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "call_r1",
+            name: "openchamber_report",
+            state: { status: "completed", input: { action: "report.send" } },
+          },
+        ],
+        time: { created: 200 },
+      },
+      { id: "usr_2", type: "user", text: "Do task", time: { created: 100 } },
+    ]).inspectLatestTurn("ses_v2");
+    expect(v2Reported.reportedViaOpenChamber).toBe(true);
+
+    // OpenCode v1 shape: parts[] with tool === "openchamber_report" and state.status === "completed"
+    const v1Reported = await makeClient([
+      {
+        id: "idle_v1",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 300 },
+      },
+      {
+        id: "asst_v1",
+        type: "assistant",
+        parts: [
+          {
+            type: "tool",
+            tool: "openchamber_report",
+            state: { status: "completed" },
+          },
+        ],
+        time: { created: 200 },
+      },
+      { id: "usr_v1", type: "user", text: "Do task", time: { created: 100 } },
+    ]).inspectLatestTurn("ses_v1");
+    expect(v1Reported.reportedViaOpenChamber).toBe(true);
+
+    // Error / running openchamber_report calls must NOT count as reported
+    const erroredReport = await makeClient([
+      {
+        id: "idle_e",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 300 },
+      },
+      {
+        id: "asst_e",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "call_err",
+            name: "openchamber_report",
+            state: { status: "error", input: { action: "report.send" } },
+          },
+          {
+            type: "tool",
+            id: "call_run",
+            name: "openchamber_report",
+            state: { status: "running", input: { action: "report.send" } },
+          },
+        ],
+        time: { created: 200 },
+      },
+      { id: "usr_e", type: "user", text: "Do task", time: { created: 100 } },
+    ]).inspectLatestTurn("ses_err");
+    expect(erroredReport.reportedViaOpenChamber).toBe(false);
+
+    // Earlier slice's completed openchamber_report must NOT bleed into a later continuation slice
+    const subagentWithoutReport = await makeClient([
+      {
+        id: "idle_2",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 500 },
+      },
+      {
+        id: "asst_2",
+        type: "assistant",
+        content: [{ type: "text", text: "Forgot to report after subagent" }],
+        time: { created: 450 },
+      },
+      {
+        id: "syn_sub",
+        type: "synthetic",
+        metadata: { source: "subagent", state: "completed" },
+        text: "<subagent>done</subagent>",
+        time: { created: 400 },
+      },
+      {
+        id: "idle_1",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 300 },
+      },
+      {
+        id: "asst_1",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "call_wait",
+            name: "openchamber_report",
+            state: {
+              status: "completed",
+              input: { parameters: { state: "waiting" } },
+            },
+          },
+        ],
+        time: { created: 200 },
+      },
+      { id: "usr_1", type: "user", text: "Start work", time: { created: 100 } },
+    ]).listCompletedTurnsAfter("ses_cont", { sinceTimestamp: 0 });
+    expect(subagentWithoutReport?.turns).toHaveLength(2);
+    expect(subagentWithoutReport?.turns[0]?.idleId).toBe("idle_1");
+    expect(subagentWithoutReport?.turns[0]?.reportedViaOpenChamber).toBe(true);
+    expect(subagentWithoutReport?.turns[1]?.idleId).toBe("idle_2");
+    expect(subagentWithoutReport?.turns[1]?.reportedViaOpenChamber).toBe(false);
+  });
 });

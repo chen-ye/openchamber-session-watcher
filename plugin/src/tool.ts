@@ -4,6 +4,7 @@ export interface SessionWatchToolInput {
   readonly action?: unknown;
   readonly targetSessionId?: unknown;
   readonly label?: unknown;
+  readonly onlyUnreported?: unknown;
 }
 
 export interface SessionWatchToolContext {
@@ -61,6 +62,19 @@ export async function executeSessionWatchTool(
       content: JSON.stringify({
         ok: false,
         error: `targetSessionId is required for action="${action}".`,
+      }),
+    };
+  }
+
+  if (
+    action === "start" &&
+    input.onlyUnreported !== undefined &&
+    typeof input.onlyUnreported !== "boolean"
+  ) {
+    return {
+      content: JSON.stringify({
+        ok: false,
+        error: "onlyUnreported must be a boolean when provided.",
       }),
     };
   }
@@ -140,6 +154,9 @@ export async function executeSessionWatchTool(
             callingSessionId,
             targetSessionId,
             ...(label ? { label } : {}),
+            ...(typeof input.onlyUnreported === "boolean"
+              ? { onlyUnreported: input.onlyUnreported }
+              : {}),
           }
         : {
             callingSessionId,

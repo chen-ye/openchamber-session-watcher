@@ -7,6 +7,7 @@ export interface SessionWatch {
   readonly callingSessionId: string;
   readonly targetSessionId: string;
   readonly label?: string;
+  readonly onlyUnreported?: boolean;
   readonly targetTitle?: string | null;
   readonly callingTitle?: string | null;
   readonly directory?: string | null;
@@ -68,6 +69,7 @@ export interface StartWatchInput {
   readonly callingSessionId: string;
   readonly targetSessionId: string;
   readonly label?: string;
+  readonly onlyUnreported?: boolean;
 }
 
 export interface StopWatchInput {

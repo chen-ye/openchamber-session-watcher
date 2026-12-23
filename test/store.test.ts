@@ -77,6 +77,65 @@ describe("WatchStore", () => {
     expect(rawJson.version).toBe(1);
   });
 
+  it("round-trips onlyUnreported and preserves backward compatibility when omitted", () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      path.join(dir, "watches.json"),
+      JSON.stringify({
+        version: 1,
+        watches: [
+          {
+            id: "ses_old::ses_target",
+            callingSessionId: "ses_old",
+            targetSessionId: "ses_target",
+            createdAt: 100,
+            updatedAt: 100,
+            deliveryCount: 2,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const store1 = new WatchStore({ dataDir: dir });
+    const legacy = store1.getWatch("ses_old::ses_target");
+    expect(legacy).not.toBeNull();
+    expect(legacy?.onlyUnreported).toBeUndefined();
+
+    const safetyNet = store1.upsertWatch({
+      callingSessionId: "ses_parent",
+      targetSessionId: "ses_child",
+      onlyUnreported: true,
+      label: "safety net",
+    });
+    expect(safetyNet.watch.onlyUnreported).toBe(true);
+
+    // Updating label without specifying onlyUnreported preserves true
+    const relabeled = store1.upsertWatch({
+      callingSessionId: "ses_parent",
+      targetSessionId: "ses_child",
+      label: "updated safety net",
+    });
+    expect(relabeled.watch.onlyUnreported).toBe(true);
+
+    const store2 = new WatchStore({ dataDir: dir });
+    expect(
+      store2.getWatch("ses_old::ses_target")?.onlyUnreported,
+    ).toBeUndefined();
+    expect(store2.getWatch("ses_parent::ses_child")?.onlyUnreported).toBe(true);
+
+    // Explicitly passing false overrides true and persists cleanly
+    store2.upsertWatch({
+      callingSessionId: "ses_parent",
+      targetSessionId: "ses_child",
+      onlyUnreported: false,
+    });
+    const store3 = new WatchStore({ dataDir: dir });
+    expect(store3.getWatch("ses_parent::ses_child")?.onlyUnreported).toBe(
+      false,
+    );
+  });
+
   it("rejects self-watch attempts", () => {
     const store = new WatchStore({ dataDir: makeTempDir() });
     expect(() =>

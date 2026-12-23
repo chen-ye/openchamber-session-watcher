@@ -478,6 +478,22 @@ function extractTextParts(parts) {
   return parts.filter((part) => isRecord(part) && part.type === "text" && typeof part.text === "string").map((part) => String(part.text)).join(`
 `);
 }
+function hasCompletedOpenChamberReport(parts) {
+  if (!Array.isArray(parts))
+    return false;
+  return parts.some((part) => {
+    if (!isRecord(part) || part.type !== "tool")
+      return false;
+    const toolName = typeof part.name === "string" ? part.name : typeof part.tool === "string" ? part.tool : null;
+    if (toolName !== "openchamber_report")
+      return false;
+    const state = isRecord(part.state) ? part.state : null;
+    return state?.status === "completed";
+  });
+}
+function sliceHasOpenChamberReport(slice) {
+  return slice.records.some((r) => r.type === "assistant" && r.hasOpenChamberReport);
+}
 function normalizeMessageRecord(raw) {
   if (!isRecord(raw))
     return null;
@@ -496,14 +512,9 @@ function normalizeMessageRecord(raw) {
   const errorObj = isRecord(raw.error) ? raw.error : info && isRecord(info.error) ? info.error : null;
   const errorType = errorObj && typeof errorObj.type === "string" && errorObj.type.length > 0 ? errorObj.type : errorObj && typeof errorObj.name === "string" && errorObj.name.length > 0 ? errorObj.name : null;
   const errorMessage = errorObj && typeof errorObj.message === "string" ? errorObj.message : null;
-  let text = "";
-  if (typeof raw.text === "string") {
-    text = raw.text;
-  } else if (Array.isArray(raw.parts)) {
-    text = extractTextParts(raw.parts);
-  } else if (Array.isArray(raw.content)) {
-    text = extractTextParts(raw.content);
-  }
+  const rawParts = Array.isArray(raw.parts) ? raw.parts : Array.isArray(raw.content) ? raw.content : null;
+  const text = typeof raw.text === "string" ? raw.text : rawParts ? extractTextParts(rawParts) : "";
+  const hasOpenChamberReport = rawType === "assistant" && hasCompletedOpenChamberReport(rawParts);
   return {
     id,
     type: rawType,
@@ -511,6 +522,7 @@ function normalizeMessageRecord(raw) {
     synthetic,
     syntheticSource,
     standaloneSyntheticAnswer,
+    hasOpenChamberReport,
     createdAt,
     idleOutcome,
     errorType,
@@ -633,7 +645,8 @@ function inspectTurnRecords(recordsNewestFirst, options) {
     return complete ? {
       origin: "empty",
       completedIdleId: findFirstIdleId(recordsNewestFirst),
-      newestTurnRecordId: null
+      newestTurnRecordId: null,
+      reportedViaOpenChamber: false
     } : null;
   }
   const origin = analyzeSliceOrigin(slices, latestIdx, { complete, eventType });
@@ -643,7 +656,8 @@ function inspectTurnRecords(recordsNewestFirst, options) {
   return {
     origin,
     completedIdleId: latest.closingIdle?.id ?? null,
-    newestTurnRecordId: latest.records[0]?.id ?? null
+    newestTurnRecordId: latest.records[0]?.id ?? null,
+    reportedViaOpenChamber: sliceHasOpenChamberReport(latest)
   };
 }
 function extractTurnContent(slice) {
@@ -734,6 +748,7 @@ function extractCompletedTurns(recordsNewestFirst, baseline, options) {
       completedAt: idle.createdAt ?? Date.now(),
       newestTurnRecordId: slice.records[0]?.id ?? null,
       origin,
+      reportedViaOpenChamber: sliceHasOpenChamberReport(slice),
       ...content
     });
   }
@@ -912,7 +927,8 @@ function createOpenCodeReadClient(options) {
         return {
           origin: "unavailable",
           completedIdleId: findFirstIdleId(collected),
-          newestTurnRecordId: null
+          newestTurnRecordId: null,
+          reportedViaOpenChamber: false
         };
       }
       collected.push(...pageRes.items);
@@ -935,7 +951,8 @@ function createOpenCodeReadClient(options) {
     return {
       origin: "unavailable",
       completedIdleId: latest?.closingIdle?.id ?? findFirstIdleId(collected),
-      newestTurnRecordId: latest?.records[0]?.id ?? null
+      newestTurnRecordId: latest?.records[0]?.id ?? null,
+      reportedViaOpenChamber: latest ? sliceHasOpenChamberReport(latest) : false
     };
   };
   const classifyLatestTurn = async (sessionId, callOptions) => (await inspectLatestTurn(sessionId, callOptions)).origin;
@@ -1123,6 +1140,7 @@ function parsePersistedWatch(raw) {
   const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt;
   const deliveryCount = typeof raw.deliveryCount === "number" && Number.isInteger(raw.deliveryCount) && raw.deliveryCount >= 0 ? raw.deliveryCount : 0;
   const label = normalizeLabel(raw.label);
+  const onlyUnreported = typeof raw.onlyUnreported === "boolean" ? raw.onlyUnreported : undefined;
   const targetTitle = typeof raw.targetTitle === "string" ? raw.targetTitle : raw.targetTitle === null ? null : undefined;
   const callingTitle = typeof raw.callingTitle === "string" ? raw.callingTitle : raw.callingTitle === null ? null : undefined;
   const directory = typeof raw.directory === "string" ? raw.directory : raw.directory === null ? null : undefined;
@@ -1137,6 +1155,7 @@ function parsePersistedWatch(raw) {
     callingSessionId,
     targetSessionId,
     ...label !== undefined ? { label } : {},
+    ...onlyUnreported !== undefined ? { onlyUnreported } : {},
     ...targetTitle !== undefined ? { targetTitle } : {},
     ...callingTitle !== undefined ? { callingTitle } : {},
     ...directory !== undefined ? { directory } : {},
@@ -1225,6 +1244,7 @@ class WatchStore {
     const next = existing ? {
       ...existing,
       ...input.label !== undefined ? { label: input.label } : {},
+      ...input.onlyUnreported !== undefined ? { onlyUnreported: input.onlyUnreported } : {},
       ...input.targetTitle !== undefined ? { targetTitle: input.targetTitle } : {},
       ...input.callingTitle !== undefined ? { callingTitle: input.callingTitle } : {},
       ...input.directory !== undefined ? { directory: input.directory } : {},
@@ -1236,6 +1256,7 @@ class WatchStore {
       callingSessionId: input.callingSessionId,
       targetSessionId: input.targetSessionId,
       ...input.label !== undefined ? { label: input.label } : {},
+      ...input.onlyUnreported !== undefined ? { onlyUnreported: input.onlyUnreported } : {},
       ...input.targetTitle !== undefined ? { targetTitle: input.targetTitle } : {},
       ...input.callingTitle !== undefined ? { callingTitle: input.callingTitle } : {},
       ...input.directory !== undefined ? { directory: input.directory } : {},
@@ -1793,6 +1814,7 @@ async function createSessionWatcherService(options = {}) {
       const verdict = await evaluateTurnEvent(sessionId, event.type);
       const completedIdleId = verdict.inspection?.completedIdleId ?? null;
       const newestRecordId = verdict.inspection?.newestTurnRecordId ?? null;
+      const reportedViaOpenChamber = verdict.inspection?.reportedViaOpenChamber === true;
       if (!verdict.allow) {
         if (completedIdleId) {
           for (const watch of targetWatches) {
@@ -1823,6 +1845,19 @@ async function createSessionWatcherService(options = {}) {
             if (completedIdleId) {
               advanceCursorIfNoDeferred(watch.id, completedIdleId);
             }
+            continue;
+          }
+          if (watch.onlyUnreported && event.type === "turn-finished" && reportedViaOpenChamber) {
+            if (completedIdleId) {
+              advanceCursorIfNoDeferred(watch.id, completedIdleId);
+            }
+            pushActivity({
+              kind: "skipped",
+              targetSessionId: sessionId,
+              callingSessionId: watch.callingSessionId,
+              eventType: event.type,
+              summary: `Skipped ${event.type} on ${sessionId} (already reported via openchamber_report)`
+            });
             continue;
           }
           const prompt = formatWatchUpdatePrompt({ watch, event, content });
@@ -1951,6 +1986,7 @@ async function createSessionWatcherService(options = {}) {
       callingSessionId,
       targetSessionId,
       ...label !== undefined ? { label } : {},
+      ...input.onlyUnreported !== undefined ? { onlyUnreported: input.onlyUnreported } : {},
       ...targetTitle !== undefined ? { targetTitle } : {},
       ...callingTitle !== undefined ? { callingTitle } : {},
       ...directory !== undefined ? { directory } : {},
@@ -1962,7 +1998,7 @@ async function createSessionWatcherService(options = {}) {
       kind: "started",
       targetSessionId,
       callingSessionId,
-      summary: `${created ? "Started" : "Updated"} watch (${targetSessionId} → ${callingSessionId}, target ${targetStatus})`
+      summary: `${created ? "Started" : "Updated"} watch (${targetSessionId} → ${callingSessionId}, target ${targetStatus}${watch.onlyUnreported ? ", onlyUnreported" : ""})`
     });
     return {
       status: 200,
@@ -2135,6 +2171,17 @@ async function createSessionWatcherService(options = {}) {
             continue;
           }
           const eventType = turn.outcome === "failed" ? "turn-failed" : "turn-finished";
+          if (freshWatch.onlyUnreported && eventType === "turn-finished" && turn.reportedViaOpenChamber) {
+            advanceCursorIfNoDeferred(freshWatch.id, turn.idleId);
+            pushActivity({
+              kind: "skipped",
+              targetSessionId,
+              callingSessionId: freshWatch.callingSessionId,
+              eventType,
+              summary: `Skipped ${eventType} on ${targetSessionId} (already reported via openchamber_report)`
+            });
+            continue;
+          }
           const event = {
             id: `catchup-${turn.idleId}`,
             type: eventType,
@@ -2273,10 +2320,18 @@ async function createSessionWatcherService(options = {}) {
           if (method === "POST" && pathname === "/watches/start") {
             const rawBody = await readRequestBody(req);
             const payload = rawBody ? JSON.parse(rawBody) : {};
+            if (payload.onlyUnreported !== undefined && typeof payload.onlyUnreported !== "boolean") {
+              sendJson(res, 400, {
+                ok: false,
+                error: "onlyUnreported must be a boolean when provided."
+              });
+              return;
+            }
             const out = await runSerialized(() => startWatchInternal({
               callingSessionId: typeof payload.callingSessionId === "string" ? payload.callingSessionId : "",
               targetSessionId: typeof payload.targetSessionId === "string" ? payload.targetSessionId : "",
-              ...typeof payload.label === "string" ? { label: payload.label } : {}
+              ...typeof payload.label === "string" ? { label: payload.label } : {},
+              ...typeof payload.onlyUnreported === "boolean" ? { onlyUnreported: payload.onlyUnreported } : {}
             }));
             sendJson(res, out.status, out.body);
             return;

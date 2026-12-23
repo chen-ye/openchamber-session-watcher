@@ -66,6 +66,14 @@ async function executeSessionWatchTool(input, context, options) {
       })
     };
   }
+  if (action === "start" && input.onlyUnreported !== undefined && typeof input.onlyUnreported !== "boolean") {
+    return {
+      content: JSON.stringify({
+        ok: false,
+        error: "onlyUnreported must be a boolean when provided."
+      })
+    };
+  }
   const discovery = readServiceDiscovery(env);
   if (!discovery) {
     return {
@@ -115,7 +123,8 @@ async function executeSessionWatchTool(input, context, options) {
     const body = action === "start" ? {
       callingSessionId,
       targetSessionId,
-      ...label ? { label } : {}
+      ...label ? { label } : {},
+      ...typeof input.onlyUnreported === "boolean" ? { onlyUnreported: input.onlyUnreported } : {}
     } : {
       callingSessionId,
       targetSessionId
@@ -169,7 +178,7 @@ var src_default = {
     await ctx.tool.transform((tools) => {
       tools.add({
         name: "session_watch",
-        description: "Watch an existing OpenCode session and push continuous turn-completion and turn-failure updates to this session via OpenChamber sessionControl. Use for unowned sessions (user-created, peer, or detached) or when monitoring multi-turn/async sessions via session.send or session.fork (where returnResult: true without ownWork: true only notifies once on the first, possibly intermediate, idle). Do NOT use on sessions created with ownWork: true or subagent children—those already push completions back continuously until archived. Automatically cleans up when either session is archived or deleted.",
+        description: "Watch an existing OpenCode session and push continuous turn-completion and turn-failure updates to this session via OpenChamber sessionControl. Keep onlyUnreported: false (default) for unowned sessions (user-created, peer, or detached) or when monitoring multi-turn/async sessions via session.send or session.fork (where returnResult: true without ownWork: true only notifies once on the first, possibly intermediate, idle). Pass onlyUnreported: true when using session_watch strictly as a safety net for an ownWork: true child (especially after a mid-run session.send), suppressing turn-finished updates whose turn completed openchamber_report while still delivering unreported finishes and turn-failed events. Automatically cleans up when either session is archived or deleted.",
         options: { codemode: false },
         input: {
           type: "object",
@@ -186,6 +195,10 @@ var src_default = {
             label: {
               type: "string",
               description: 'Optional short label describing why this session is being watched (used with action="start").'
+            },
+            onlyUnreported: {
+              type: "boolean",
+              description: 'Optional safety-net mode for action="start" (default false). Keep false for unowned/detached sessions; pass true strictly for an ownWork: true child (especially after a mid-run session.send) to suppress turn-finished updates that completed openchamber_report.'
             }
           },
           required: ["action"],
